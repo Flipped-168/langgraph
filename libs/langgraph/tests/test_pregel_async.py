@@ -5,7 +5,6 @@ import gc
 import logging
 import operator
 import random
-import sys
 import uuid
 from collections import Counter, defaultdict, deque
 from dataclasses import replace
@@ -14,6 +13,7 @@ from typing import (
     Annotated,
     Any,
     Literal,
+    NotRequired,
     Optional,
 )
 from unittest.mock import patch
@@ -52,7 +52,7 @@ from langgraph.store.base import BaseStore
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pytest_mock import MockerFixture
 from syrupy import SnapshotAssertion
-from typing_extensions import NotRequired, TypedDict
+from typing_extensions import TypedDict
 
 from langgraph._internal._constants import CONFIG_KEY_NODE_FINISHED, ERROR, PULL
 from langgraph._internal._queue import AsyncQueue
@@ -86,7 +86,7 @@ from langgraph.types import (
     StreamWriter,
     interrupt,
 )
-from tests.any_str import AnyStr, AnyVersion, FloatBetween, UnsortedSequence
+from tests.any_str import AnyStr, AnyVersion, UnsortedSequence
 from tests.fake_tracer import FakeTracer
 from tests.memory_assert import MemorySaverNoPending
 from tests.messages import (
@@ -99,11 +99,6 @@ from tests.messages import (
 logger = logging.getLogger(__name__)
 
 pytestmark = pytest.mark.anyio
-
-NEEDS_CONTEXTVARS = pytest.mark.skipif(
-    sys.version_info < (3, 11),
-    reason="Python 3.11+ is required for async contextvars support",
-)
 
 
 async def test_checkpoint_errors() -> None:
@@ -232,7 +227,6 @@ async def test_checkpoint_errors() -> None:
             pass
 
 
-@NEEDS_CONTEXTVARS
 async def test_request_drain_allows_inflight_acall_scheduling(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -605,7 +599,6 @@ async def test_node_cancellation_on_other_node_exception_two() -> None:
         await graph.ainvoke({"hello": "world"})
 
 
-@NEEDS_CONTEXTVARS
 async def test_dynamic_interrupt(async_checkpointer: BaseCheckpointSaver) -> None:
     class State(TypedDict):
         my_key: Annotated[str, operator.add]
@@ -756,7 +749,6 @@ async def test_dynamic_interrupt(async_checkpointer: BaseCheckpointSaver) -> Non
     )
 
 
-@NEEDS_CONTEXTVARS
 async def test_dynamic_interrupt_subgraph(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -931,7 +923,6 @@ async def test_dynamic_interrupt_subgraph(
     )
 
 
-@NEEDS_CONTEXTVARS
 async def test_partial_pending_checkpoint(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -1104,7 +1095,6 @@ async def test_partial_pending_checkpoint(
     )
 
 
-@NEEDS_CONTEXTVARS
 async def test_node_not_cancelled_on_other_node_interrupted(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -2284,7 +2274,6 @@ async def test_send_sequences(async_checkpointer: BaseCheckpointSaver) -> None:
     ]
 
 
-@NEEDS_CONTEXTVARS
 async def test_imp_task(
     async_checkpointer: BaseCheckpointSaver, durability: Durability
 ) -> None:
@@ -2339,7 +2328,6 @@ async def test_imp_task(
     assert mapper_calls == 2
 
 
-@NEEDS_CONTEXTVARS
 async def test_imp_nested(
     async_checkpointer: BaseCheckpointSaver, durability: Durability
 ) -> None:
@@ -2403,7 +2391,6 @@ async def test_imp_nested(
     ]
 
 
-@NEEDS_CONTEXTVARS
 async def test_imp_task_cancel(
     async_checkpointer: BaseCheckpointSaver, durability: Durability
 ) -> None:
@@ -2454,7 +2441,6 @@ async def test_imp_task_cancel(
     assert mapper_cancels == 2
 
 
-@NEEDS_CONTEXTVARS
 async def test_imp_sync_from_async(
     async_checkpointer: BaseCheckpointSaver, durability: Durability
 ) -> None:
@@ -2488,7 +2474,6 @@ async def test_imp_sync_from_async(
     ]
 
 
-@NEEDS_CONTEXTVARS
 async def test_imp_stream_order(
     async_checkpointer: BaseCheckpointSaver, durability: Durability
 ) -> None:
@@ -2523,10 +2508,6 @@ async def test_imp_stream_order(
     ]
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 11),
-    reason="Requires Python 3.11 or higher for context management",
-)
 async def test_send_dedupe_on_resume(
     async_checkpointer: BaseCheckpointSaver, durability: Durability
 ) -> None:
@@ -5078,7 +5059,6 @@ async def test_subgraph_durability_inherited(
         assert len(checkpoints) == 1
 
 
-@NEEDS_CONTEXTVARS
 async def test_subgraph_checkpoint_true_interrupt(
     async_checkpointer: BaseCheckpointSaver, durability: Durability
 ) -> None:
@@ -5141,6 +5121,11 @@ async def test_subgraph_checkpoint_true_interrupt(
 async def test_stream_subgraphs_during_execution(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
+    streamed = {"inner_1": asyncio.Event(), "outer_1": asyncio.Event()}
+
+    async def wait_until_streamed(node: str) -> None:
+        await asyncio.wait_for(streamed[node].wait(), timeout=10)
+
     class InnerState(TypedDict):
         my_key: Annotated[str, operator.add]
         my_other_key: str
@@ -5149,7 +5134,7 @@ async def test_stream_subgraphs_during_execution(
         return {"my_key": "got here", "my_other_key": state["my_key"]}
 
     async def inner_2(state: InnerState):
-        await asyncio.sleep(0.5)
+        await wait_until_streamed("outer_1")
         return {
             "my_key": " and there",
             "my_other_key": state["my_key"],
@@ -5166,7 +5151,7 @@ async def test_stream_subgraphs_during_execution(
         my_key: Annotated[str, operator.add]
 
     async def outer_1(state: State):
-        await asyncio.sleep(0.2)
+        await wait_until_streamed("inner_1")
         return {"my_key": " and parallel"}
 
     async def outer_2(state: State):
@@ -5184,48 +5169,37 @@ async def test_stream_subgraphs_during_execution(
 
     app = graph.compile(checkpointer=async_checkpointer)
 
-    start = perf_counter()
-    chunks: list[tuple[float, Any]] = []
+    chunks: list[tuple[tuple[str, ...], dict[str, dict[str, str]]]] = []
     config = {"configurable": {"thread_id": "2"}}
-    async for c in app.astream({"my_key": ""}, config, subgraphs=True):
-        chunks.append((round(perf_counter() - start, 1), c))
-    for idx in range(len(chunks)):
-        elapsed, c = chunks[idx]
-        chunks[idx] = (round(elapsed - chunks[0][0], 1), c)
+    async for namespace, update in app.astream({"my_key": ""}, config, subgraphs=True):
+        chunks.append((namespace, update))
+        for node in update.keys() & streamed.keys():
+            streamed[node].set()
 
     assert chunks == [
-        # arrives before "inner" finishes
+        ((AnyStr("inner:"),), {"inner_1": {"my_key": "got here", "my_other_key": ""}}),
+        ((), {"outer_1": {"my_key": " and parallel"}}),
         (
-            FloatBetween(0.0, 0.1),
-            (
-                (AnyStr("inner:"),),
-                {"inner_1": {"my_key": "got here", "my_other_key": ""}},
-            ),
+            (AnyStr("inner:"),),
+            {"inner_2": {"my_key": " and there", "my_other_key": "got here"}},
         ),
-        (FloatBetween(0.2, 0.4), ((), {"outer_1": {"my_key": " and parallel"}})),
-        (
-            FloatBetween(0.5, 0.8),
-            (
-                (AnyStr("inner:"),),
-                {"inner_2": {"my_key": " and there", "my_other_key": "got here"}},
-            ),
-        ),
-        (FloatBetween(0.5, 0.8), ((), {"inner": {"my_key": "got here and there"}})),
-        (FloatBetween(0.5, 0.8), ((), {"outer_2": {"my_key": " and back again"}})),
+        ((), {"inner": {"my_key": "got here and there"}}),
+        ((), {"outer_2": {"my_key": " and back again"}}),
     ]
 
 
-@NEEDS_CONTEXTVARS
 async def test_stream_buffering_single_node(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
     class State(TypedDict):
         my_key: Annotated[str, operator.add]
 
+    received = asyncio.Event()
+
     async def node(state: State, writer: StreamWriter):
-        writer("Before sleep")
-        await asyncio.sleep(0.2)
-        writer("After sleep")
+        writer("Before wait")
+        await asyncio.wait_for(received.wait(), timeout=10)
+        writer("After wait")
         return {"my_key": "got here"}
 
     builder = StateGraph(State)
@@ -5235,16 +5209,13 @@ async def test_stream_buffering_single_node(
 
     graph = builder.compile(checkpointer=async_checkpointer)
 
-    start = perf_counter()
-    chunks: list[tuple[float, Any]] = []
     config = {"configurable": {"thread_id": "2"}}
-    async for c in graph.astream({"my_key": ""}, config, stream_mode="custom"):
-        chunks.append((round(perf_counter() - start, 1), c))
+    chunks: list[str] = []
+    async for chunk in graph.astream({"my_key": ""}, config, stream_mode="custom"):
+        chunks.append(chunk)
+        received.set()
 
-    assert chunks == [
-        (FloatBetween(0.0, 0.1), "Before sleep"),
-        (FloatBetween(0.2, 0.3), "After sleep"),
-    ]
+    assert chunks == ["Before wait", "After wait"]
 
 
 async def test_nested_graph_interrupts_parallel(
@@ -6259,7 +6230,6 @@ async def test_delta_channel_durability_exit_stores_snapshot_async() -> None:
     assert [m.content for m in state.values["messages"]] == ["hello", "reply"]
 
 
-@NEEDS_CONTEXTVARS
 async def test_interrupt_subgraph(async_checkpointer: BaseCheckpointSaver) -> None:
     class State(TypedDict):
         baz: str
@@ -6290,7 +6260,6 @@ async def test_interrupt_subgraph(async_checkpointer: BaseCheckpointSaver) -> No
     assert await graph.ainvoke(Command(resume="bar"), thread1)
 
 
-@NEEDS_CONTEXTVARS
 async def test_interrupt_multiple(async_checkpointer: BaseCheckpointSaver):
     class State(TypedDict):
         my_key: Annotated[str, operator.add]
@@ -6348,7 +6317,6 @@ async def test_interrupt_multiple(async_checkpointer: BaseCheckpointSaver):
     ]
 
 
-@NEEDS_CONTEXTVARS
 async def test_interrupt_loop(async_checkpointer: BaseCheckpointSaver) -> None:
     class State(TypedDict):
         age: int
@@ -6425,7 +6393,6 @@ async def test_interrupt_loop(async_checkpointer: BaseCheckpointSaver) -> None:
     ]
 
 
-@NEEDS_CONTEXTVARS
 async def test_interrupt_functional(async_checkpointer: BaseCheckpointSaver) -> None:
     @task
     async def foo(state: dict) -> dict:
@@ -6451,7 +6418,6 @@ async def test_interrupt_functional(async_checkpointer: BaseCheckpointSaver) -> 
     assert res == {"a": "foobar", "b": "bar"}
 
 
-@NEEDS_CONTEXTVARS
 async def test_interrupt_task_functional(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -6647,7 +6613,6 @@ async def test_parallel_node_execution():
     assert duration < 3.0
 
 
-@NEEDS_CONTEXTVARS
 async def test_multiple_interrupt_state_persistence(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -6834,7 +6799,6 @@ async def test_multiple_updates() -> None:
     ]
 
 
-@NEEDS_CONTEXTVARS
 async def test_task_in_subgraph_node_returns_its_value_with_tools_mode() -> None:
     class State(TypedDict):
         out: int | None
@@ -6859,7 +6823,6 @@ async def test_task_in_subgraph_node_returns_its_value_with_tools_mode() -> None
     assert chunks[-1] == ("values", {"out": 42})
 
 
-@NEEDS_CONTEXTVARS
 async def test_falsy_return_from_task(async_checkpointer: BaseCheckpointSaver) -> None:
     """Test with a falsy return from a task."""
 
@@ -6878,7 +6841,6 @@ async def test_falsy_return_from_task(async_checkpointer: BaseCheckpointSaver) -
     await graph.ainvoke(Command(resume="123"), configurable)
 
 
-@NEEDS_CONTEXTVARS
 async def test_multiple_interrupts_functional(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -6916,7 +6878,6 @@ async def test_multiple_interrupts_functional(
     assert counter == 3
 
 
-@NEEDS_CONTEXTVARS
 async def test_multiple_interrupts_functional_cache(
     async_checkpointer: BaseCheckpointSaver, cache: BaseCache
 ):
@@ -6988,7 +6949,6 @@ async def test_multiple_interrupts_functional_cache(
     assert counter == 6
 
 
-@NEEDS_CONTEXTVARS
 async def test_double_interrupt_subgraph(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -7092,7 +7052,6 @@ async def test_double_interrupt_subgraph(
     ]
 
 
-@NEEDS_CONTEXTVARS
 async def test_async_streaming_with_functional_api() -> None:
     """Test streaming with functional API.
 
@@ -7129,7 +7088,6 @@ async def test_async_streaming_with_functional_api() -> None:
     assert delta > time_delay
 
 
-@NEEDS_CONTEXTVARS
 async def test_multiple_subgraphs(async_checkpointer: BaseCheckpointSaver) -> None:
     class State(TypedDict):
         a: int
@@ -7202,7 +7160,6 @@ async def test_multiple_subgraphs(async_checkpointer: BaseCheckpointSaver) -> No
     }
 
 
-@NEEDS_CONTEXTVARS
 async def test_multiple_subgraphs_functional(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -7250,7 +7207,6 @@ async def test_multiple_subgraphs_functional(
     assert await parent_call_multiple_subgraphs.ainvoke([2, 3], config) == [5, 6]
 
 
-@NEEDS_CONTEXTVARS
 async def test_multiple_subgraphs_mixed_entrypoint(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -7313,7 +7269,6 @@ async def test_multiple_subgraphs_mixed_entrypoint(
     assert await parent_call_multiple_subgraphs.ainvoke([2, 3], config) == [5, 6]
 
 
-@NEEDS_CONTEXTVARS
 async def test_multiple_subgraphs_mixed_state_graph(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -7384,7 +7339,6 @@ async def test_multiple_subgraphs_mixed_state_graph(
     }
 
 
-@NEEDS_CONTEXTVARS
 async def test_multiple_subgraphs_checkpointer(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -7467,7 +7421,6 @@ async def test_multiple_subgraphs_checkpointer(
     ]
 
 
-@NEEDS_CONTEXTVARS
 async def test_async_entrypoint_without_checkpointer() -> None:
     """Test no checkpointer."""
     states = []
@@ -7623,7 +7576,6 @@ async def test_entrypoint_from_async_generator() -> None:
             yield "b"
 
 
-@NEEDS_CONTEXTVARS
 @pytest.mark.parametrize("timeout", [None, 30])
 @pytest.mark.parametrize("version", ["v1", "v2"])
 async def test_awaited_task_returns_its_value_under_astream_events(
@@ -7657,7 +7609,6 @@ async def test_awaited_task_returns_its_value_under_astream_events(
     assert outputs == [{"doubled": 42, "zeroed": 0}]
 
 
-@NEEDS_CONTEXTVARS
 async def test_named_tasks_functional() -> None:
     class Foo:
         async def foo(self, value: str) -> dict:
@@ -7709,7 +7660,6 @@ async def test_named_tasks_functional() -> None:
     ]
 
 
-@NEEDS_CONTEXTVARS
 async def test_overriding_injectable_args_with_async_task(
     async_store: BaseStore,
 ) -> None:
@@ -7973,7 +7923,6 @@ async def test_stream_messages_dedupe_state(
     assert chunks[0][1]["langgraph_node"] == "call_model"
 
 
-@NEEDS_CONTEXTVARS
 async def test_interrupt_subgraph_reenter_checkpointer_true(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -8085,7 +8034,6 @@ async def test_interrupt_subgraph_reenter_checkpointer_true(
     assert bar_values == [None, "barbaz", "quxbaz"]
 
 
-@NEEDS_CONTEXTVARS
 async def test_handles_multiple_interrupts_from_tasks(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -8146,7 +8094,6 @@ async def test_handles_multiple_interrupts_from_tasks(
     assert result[1] == "Added Will!"
 
 
-@NEEDS_CONTEXTVARS
 async def test_interrupts_in_tasks_surfaced_once(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -8201,7 +8148,6 @@ async def test_interrupts_in_tasks_surfaced_once(
     assert result[1] == "Added Will!"
 
 
-@NEEDS_CONTEXTVARS
 async def test_task_before_interrupt_resume(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -8252,7 +8198,6 @@ async def test_task_before_interrupt_resume(
     assert result == {"answers": ["answer1", "answer2"]}
 
 
-@NEEDS_CONTEXTVARS
 async def test_multiple_tasks_before_interrupt_resume(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -8292,7 +8237,6 @@ async def test_multiple_tasks_before_interrupt_resume(
     assert result == {"computed": 12, "answer": "continue"}
 
 
-@NEEDS_CONTEXTVARS
 async def test_no_redundant_put_writes_for_cached_task(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -8336,7 +8280,6 @@ async def test_no_redundant_put_writes_for_cached_task(
     )
 
 
-@NEEDS_CONTEXTVARS
 async def test_node_before_interrupt_resume_graph_api(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -8390,7 +8333,6 @@ async def test_node_before_interrupt_resume_graph_api(
     }
 
 
-@NEEDS_CONTEXTVARS
 async def test_multiple_nodes_before_interrupt_resume_graph_api(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -8436,7 +8378,6 @@ async def test_multiple_nodes_before_interrupt_resume_graph_api(
     assert result == {"value": 12, "answer": "continue"}
 
 
-@NEEDS_CONTEXTVARS
 async def test_node_before_multiple_interrupt_cycles_graph_api(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -8881,7 +8822,6 @@ async def test_draw_invalid():
     }
 
 
-@NEEDS_CONTEXTVARS
 async def test_imp_exception(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -9541,7 +9481,6 @@ async def test_subgraph_streaming_node_output_messages_async() -> None:
     assert [m.content for m in in_node] == ["hi there"]
 
 
-@NEEDS_CONTEXTVARS
 async def test_null_resume_disallowed_with_multiple_interrupts(
     async_checkpointer: BaseCheckpointSaver,
 ) -> None:
@@ -9644,7 +9583,6 @@ async def test_astream_waiter_cleanup_on_cancel(
     assert all(t.done() for t in recorded_tasks)
 
 
-@NEEDS_CONTEXTVARS
 async def test_interrupt_stream_mode_values(async_checkpointer: BaseCheckpointSaver):
     """Test that interrupts are surfaced on 'values' stream mode"""
 
@@ -9838,7 +9776,6 @@ async def test_graph_error_handler_async_runtime_info() -> None:
     assert isinstance(captured["from_node_error"], BaseException)
 
 
-@NEEDS_CONTEXTVARS
 async def test_graph_error_handler_does_not_swallow_interrupt_concurrent() -> None:
     """When a graph error handler is configured and a node calls interrupt()
     concurrently with other nodes, the interrupt must still be raised — not
